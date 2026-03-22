@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TCM-SLV 專業分析系統</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+    <!-- Firebase SDK -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, query, onSnapshot, addDoc, serverTimestamp, orderBy } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        const firebaseConfig = JSON.parse(__firebase_config);
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'tcm-slv-app';
+
+        // 將必要工具掛載到全局，供一般 script 呼叫
+        window.db = db; 
+        window.appId = appId; 
+        window.collection = collection; 
+        window.query = query;
+        window.onSnapshot = onSnapshot;
+        window.addDoc = addDoc; 
+        window.serverTimestamp = serverTimestamp;
+        window.currentUser = null;
+
+        const initAuth = async () => {
+            try {
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    await signInWithCustomToken(auth, __initial_auth_token);
+                } else {
+                    await signInAnonymously(auth);
+                }
+            } catch (error) { 
+                console.error("Auth Error:", error); 
+            }
+        };
+
+        onAuthStateChanged(auth, (user) => {
+            if (user) { 
+                window.currentUser = user; 
+                if (typeof window.loadHistory === 'function') {
+                    window.loadHistory(); 
+                }
+            } else { 
+                initAuth();
+            }
+        });
+    </script>
+
+    <style>
+        .tab-content { display: none; }
+        .tab-content.active { display: block; }
+        .radio-label { @apply flex items-center justify-center w-7 h-7 rounded-full border text-[9px] cursor-pointer transition-all font-bold; }
+        input[type="radio"]:checked + .radio-label { @apply bg-indigo-600 text-white border-indigo-600 scale-110 shadow-md; }
+        input[type="radio"] { display: none; }
+        .custom-scrollbar::-webkit-scrollbar { width: 6px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
+        canvas { max-width: 100%; height: auto; border-radius: 8px; }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-900 font-sans">
+
+    <div class="max-w-6xl mx-auto p-4 md:p-8 min-h-screen">
+        <header class="mb-6 flex justify-between items-end">
+            <div>
+                <h1 class="text-3xl font-black text-indigo-950 tracking-tight">TCM-SLV <span class="text-indigo-600">PRO</span></h1>
+                <p class="text-xs text-slate-500 font-medium italic">Advanced Image Analysis & Clinical Integration</p>
+            </div>
+            <div id="syncStatus" class="flex items-center gap-2 px-3 py-1 bg-white rounded-full shadow-sm border text-[10px] font-bold">
+                <span id="statusDot" class="w-2 h-2 bg-slate-300 rounded-full"></span>
+                <span id="statusText" class="text-slate-500">OFFLINE</span>
+            </div>
+        </header>
+
+        <nav class="flex bg-white rounded-t-2xl shadow-sm border-b overflow-hidden">
+            <button onclick="showTab('tab-scan', this)" class="tab-btn flex-1 py-4 text-sm font-bold border-b-2 border-indigo-600 text-indigo-600">影像分析與錄入</button>
+            <button onclick="showTab('tab-report', this)" class="tab-btn flex-1 py-4 text-sm font-bold text-slate-400 border-b-2 border-transparent">分析報告</button>
+            <button onclick="showTab('tab-history', this)" class="tab-btn flex-1 py-4 text-sm font-bold text-slate-400 border-b-2 border-transparent">歷史存檔</button>
+        </nav>
+
+        <main class="bg-white rounded-b-2xl shadow-xl p-6 md:p-8">
+            
+            <!-- Tab 1: 影像分析與錄入 -->
+            <div id="tab-scan" class="tab-content active space-y-8">
+                <div class="grid grid-cols-1 lg:grid-cols-12 gap-8">
+                    <!-- 左側：影像處理區 -->
+                    <div class="lg:col-span-8 space-y-6">
+                        <div class="bg-slate-50 rounded-2xl p-6 border border-slate-200">
+                            <div class="flex justify-between items-center mb-4">
+                                <h3 class="text-md font-bold text-indigo-950 flex items-center gap-2">
+                                    <span class="w-6 h-6 bg-indigo-600 text-white rounded-full flex items-center justify-center text-xs">1</span>
+                                    舌下影像處理工作台
+                                </h3>
+                                <div class="flex gap-2">
+                                    <select id="analysisMode" class="text-xs font-bold border rounded px-2 py-1 bg-white outline-none" onchange="resetAnalysis()">
+                                        <option value="auto">AI 自動識別模式</option>
+                                        <option value="imagej">ImageJ 預處理導入模式</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                                <div class="space-y-4">
+                                    <div class="relative group border-2 border-dashed border-slate-300 rounded-xl aspect-square flex flex-col items-center justify-center bg-white overflow-hidden">
+                                        <input type="file" id="imgInp" accept="image/*" class="absolute inset-0 opacity-0 cursor-pointer z-20">
+                                        <canvas id="rawCanvas" class="hidden absolute inset-0 z-10"></canvas>
+                                        <div id="uploadPlaceholder" class="text-center p-4">
+                                            <div class="text-4xl mb-2">📸</div>
+                                            <p class="text-xs font-black text-slate-400">點擊上傳照片或 ImageJ 處理圖</p>
+                                        </div>
+                                    </div>
+                                    <div class="flex gap-2">
+                                        <button onclick="processImage()" class="flex-1 bg-indigo-600 text-white py-2 rounded-lg text-xs font-bold shadow-md hover:bg-indigo-700">執行特徵提取</button>
+                                        <button onclick="resetAnalysis()" class="px-4 border py-2 rounded-lg text-xs font-bold text-slate-500">重置</button>
+                                    </div>
+                                </div>
+
+                                <div class="space-y-4 bg-white p-4 rounded-xl border">
+                                    <h4 class="text-[10px] font-black text-slate-400 uppercase tracking-widest border-b pb-2">影像處理參數</h4>
+                                    <div class="space-y-4">
+                                        <div>
+                                            <div class="flex justify-between mb-1">
+                                                <label class="text-xs font-bold">二值化閾值 (Threshold)</label>
+                                                <span id="threshVal" class="text-xs font-mono text-indigo-600">128</span>
+                                            </div>
+                                            <input type="range" id="threshold" min="0" max="255" value="128" class="w-full h-1 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-indigo-600" oninput="updateThreshold(this.value)">
+                                        </div>
+                                        <div class="p-3 bg-indigo-50 rounded-lg">
+                                            <p class="text-[10px] font-bold text-indigo-600 mb-2">提取結果分析</p>
+                                            <div class="flex justify-between items-end">
+                                                <span class="text-xs font-bold text-slate-600">面積佔比：</span>
+                                                <span id="areaResult" class="text-2xl font-black text-indigo-700">-- %</span>
+                                            </div>
+                                        </div>
+                                        <div class="border rounded-lg overflow-hidden aspect-video bg-black flex items-center justify-center relative">
+                                            <canvas id="maskCanvas" class="absolute inset-0 w-full h-full opacity-0 transition-opacity duration-300"></canvas>
+                                            <p id="maskPlaceholder" class="text-[10px] text-slate-500 font-bold">PREVIEW MASK</p>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-2 gap-4">
+                            <div class="bg-white border rounded-2xl p-4 shadow-sm">
+                                <h4 class="text-xs font-black text-slate-500 mb-3 border-b pb-2 flex justify-between">
+                                    PHQ-9 抑鬱量表 <span id="phqScore" class="text-indigo-600">0</span>
+                                </h4>
+                                <div id="phqList" class="space-y-2 h-48 overflow-y-auto pr-2 custom-scrollbar"></div>
+                            </div>
+                            <div class="bg-white border rounded-2xl p-4 shadow-sm">
+                                <h4 class="text-xs font-black text-slate-500 mb-3 border-b pb-2 flex justify-between">
+                                    GAD-7 焦慮量表 <span id="gadScore" class="text-indigo-600">0</span>
+                                </h4>
+                                <div id="gadList" class="space-y-2 h-48 overflow-y-auto pr-2 custom-scrollbar"></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 右側：基礎資訊與提交 -->
+                    <div class="lg:col-span-4 space-y-6">
+                        <div class="bg-slate-900 rounded-2xl p-6 text-white shadow-xl">
+                            <h3 class="text-sm font-bold mb-4 flex items-center gap-2">
+                                <span class="w-5 h-5 bg-white text-slate-900 rounded-full flex items-center justify-center text-[10px] font-bold">2</span>
+                                基礎生理指標
+                            </h3>
+                            <div class="space-y-4">
+                                <div class="grid grid-cols-2 gap-3">
+                                    <div><label class="text-[10px] text-slate-400 font-bold uppercase">SBP</label><input type="number" id="inpSbp" class="w-full bg-slate-800 border-none rounded p-2 text-sm mt-1"></div>
+                                    <div><label class="text-[10px] text-slate-400 font-bold uppercase">DBP</label><input type="number" id="inpDbp" class="w-full bg-slate-800 border-none rounded p-2 text-sm mt-1"></div>
+                                </div>
+                                <div><label class="text-[10px] text-slate-400 font-bold uppercase">BMI</label><input type="number" step="0.1" id="inpBmi" class="w-full bg-slate-800 border-none rounded p-2 text-sm mt-1"></div>
+                                <div>
+                                    <label class="text-[10px] text-slate-400 font-bold uppercase">Baharvand Grade</label>
+                                    <select id="inpGrade" class="w-full bg-slate-800 border-none rounded p-2 text-sm mt-1 outline-none">
+                                        <option value="0">Grade 0</option><option value="1">Grade 1</option><option value="2" selected>Grade 2</option><option value="3">Grade 3</option>
+                                    </select>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="bg-white border rounded-2xl p-6">
+                            <h3 class="text-sm font-black text-slate-400 mb-4 flex justify-between">體質問卷進度 <span id="surveyCount">0 / 60</span></h3>
+                            <div id="surveyList" class="h-64 overflow-y-auto pr-2 custom-scrollbar space-y-3"></div>
+                        </div>
+
+                        <button onclick="saveToCloud()" class="w-full bg-indigo-600 text-white py-5 rounded-2xl font-black text-lg shadow-xl shadow-indigo-100 hover:bg-indigo-700 transition-all transform active:scale-95">提交數據</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Tab 2: 分析報告 -->
+            <div id="tab-report" class="tab-content">
+                <div id="reportDisplay" class="py-10 text-center text-slate-400 font-bold">載入中...</div>
+            </div>
+
+            <!-- Tab 3: 歷史存檔 -->
+            <div id="tab-history" class="tab-content">
+                <div id="historyList" class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div class="col-span-full py-20 text-center text-slate-400">正在連接雲端數據庫...</div>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <script>
+        const clinicalScales = {
+            phq: ["做事提不起勁", "感到沮喪、憂鬱", "入睡困難或多眠", "感到疲倦", "食慾不振或過量", "覺得自己很失敗", "無法集中精神", "動作變慢或不安", "有自傷念頭"],
+            gad: ["感到緊張、焦慮", "無法停止或控制擔心", "對各種事擔心過多", "難以放鬆", "心神不寧", "容易煩躁", "感到害怕"]
+        };
+        
+        function initUI() {
+            for(let key in clinicalScales) {
+                const container = document.getElementById(key + 'List');
+                clinicalScales[key].forEach((text, i) => {
+                    const row = document.createElement('div');
+                    row.className = "border-b pb-2 mb-2";
+                    row.innerHTML = `<p class="text-[10px] font-bold text-slate-600 mb-1">${i+1}. ${text}</p>
+                        <div class="flex gap-1">${[0,1,2,3].map(v => `<input type="radio" name="${key}_${i}" id="${key}_${i}_${v}" value="${v}" onchange="calcScale('${key}')"><label for="${key}_${i}_${v}" class="radio-label">${v}</label>`).join('')}</div>`;
+                    container.appendChild(row);
+                });
+            }
+            const sList = document.getElementById('surveyList');
+            for(let i=1; i<=60; i++) {
+                const div = document.createElement('div');
+                div.className = "flex justify-between items-center py-2 border-b text-[11px]";
+                div.innerHTML = `<span class="font-bold">問題 ${i}</span>
+                    <div class="flex gap-1">${[1,2,3,4,5].map(v => `<input type="radio" name="q${i}" id="q${i}_${v}" value="${v}" onchange="updPgrs()"><label for="q${i}_${v}" class="radio-label !w-5 !h-5 !text-[8px]">${v}</label>`).join('')}</div>`;
+                sList.appendChild(div);
+            }
+        }
+
+        function calcScale(key) {
+            let total = 0;
+            document.querySelectorAll(`input[name^="${key}_"]:checked`).forEach(el => total += parseInt(el.value));
+            document.getElementById(key + 'Score').innerText = total;
+        }
+
+        function updPgrs() {
+            const checked = document.querySelectorAll('#surveyList input[type="radio"]:checked').length;
+            document.getElementById('surveyCount').innerText = `${checked} / 60`;
+        }
+
+        let rawImg = null;
+        document.getElementById('imgInp').onchange = (e) => {
+            const file = e.target.files[0]; if(!file) return;
+            const reader = new FileReader();
+            reader.onload = (ev) => {
+                const img = new Image();
+                img.onload = () => {
+                    rawImg = img;
+                    const canvas = document.getElementById('rawCanvas');
+                    const ctx = canvas.getContext('2d');
+                    canvas.width = 500; canvas.height = img.height * (500/img.width);
+                    ctx.drawImage(img, 0, 0, 500, canvas.height);
+                    document.getElementById('uploadPlaceholder').classList.add('hidden');
+                    canvas.classList.remove('hidden');
+                };
+                img.src = ev.target.result;
+            };
+            reader.readAsDataURL(file);
+        };
+
+        function updateThreshold(val) {
+            document.getElementById('threshVal').innerText = val;
+            if(rawImg) processImage();
+        }
+
+        function processImage() {
+            if(!rawImg) return;
+            const mode = document.getElementById('analysisMode').value;
+            const canvas = document.getElementById('rawCanvas');
+            const maskCanvas = document.getElementById('maskCanvas');
+            const ctx = canvas.getContext('2d');
+            const mCtx = maskCanvas.getContext('2d', { willReadFrequently: true });
+            maskCanvas.width = canvas.width; maskCanvas.height = canvas.height;
+            const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            const data = imgData.data;
+            const thresh = parseInt(document.getElementById('threshold').value);
+            let veinPixels = 0;
+            for (let i = 0; i < data.length; i += 4) {
+                const r = data[i], g = data[i+1], b = data[i+2];
+                let val = (mode === 'imagej') ? ((r+g+b)/3 > thresh ? 255 : 0) : ((b > r && b > g && (b-r) > (thresh/10)) ? 255 : 0);
+                data[i] = data[i+1] = data[i+2] = val;
+                if(val === 255) veinPixels++;
+            }
+            mCtx.putImageData(imgData, 0, 0);
+            maskCanvas.style.opacity = "1";
+            document.getElementById('maskPlaceholder').classList.add('hidden');
+            document.getElementById('areaResult').innerText = ((veinPixels / (canvas.width * canvas.height)) * 100).toFixed(2) + " %";
+        }
+
+        function resetAnalysis() {
+            rawImg = null;
+            document.getElementById('rawCanvas').classList.add('hidden');
+            document.getElementById('maskCanvas').style.opacity = "0";
+            document.getElementById('uploadPlaceholder').classList.remove('hidden');
+            document.getElementById('areaResult').innerText = "-- %";
+            document.getElementById('imgInp').value = "";
+        }
+
+        function showTab(tid, btn) {
+            document.querySelectorAll('.tab-content').forEach(el => el.classList.remove('active'));
+            document.getElementById(tid).classList.add('active');
+            document.querySelectorAll('.tab-btn').forEach(b => {
+                b.classList.remove('text-indigo-600', 'border-indigo-600');
+                b.classList.add('text-slate-400', 'border-transparent');
+            });
+            btn.classList.add('text-indigo-600', 'border-indigo-600');
+        }
+
+        async function saveToCloud() {
+            if(!window.currentUser) return alert("尚未連線");
+            const data = {
+                area: document.getElementById('areaResult').innerText,
+                sbp: document.getElementById('inpSbp').value,
+                dbp: document.getElementById('inpDbp').value,
+                grade: document.getElementById('inpGrade').value,
+                phq: document.getElementById('phqScore').innerText,
+                gad: document.getElementById('gadScore').innerText,
+                timestamp: window.serverTimestamp()
+            };
+            try {
+                const col = window.collection(window.db, 'artifacts', window.appId, 'public', 'data', 'clinical_reports');
+                await window.addDoc(col, data);
+                alert("數據已同步雲端");
+            } catch (e) { console.error(e); }
+        }
+
+        // 將 loadHistory 掛載到 window，讓 module script 可以呼叫
+        window.loadHistory = function() {
+            const hList = document.getElementById('historyList');
+            if (!window.db || !window.currentUser) return;
+            
+            const col = window.collection(window.db, 'artifacts', window.appId, 'public', 'data', 'clinical_reports');
+            window.onSnapshot(col, (snap) => {
+                hList.innerHTML = '';
+                document.getElementById('statusDot').className = "w-2 h-2 bg-emerald-500 rounded-full";
+                document.getElementById('statusText').innerText = "CONNECTED";
+                
+                if (snap.empty) {
+                    hList.innerHTML = '<div class="col-span-full py-10 text-center text-slate-400 italic">尚未有歷史紀錄</div>';
+                    return;
+                }
+
+                snap.forEach(doc => {
+                    const d = doc.data();
+                    const date = d.timestamp?.toDate().toLocaleString() || '剛剛';
+                    const card = document.createElement('div');
+                    card.className = "bg-white p-4 border rounded-xl shadow-sm hover:border-indigo-500 transition-all cursor-pointer";
+                    card.innerHTML = `
+                        <div class="text-[10px] text-slate-400 font-bold mb-1">${date}</div>
+                        <div class="flex justify-between items-center">
+                            <span class="text-sm font-bold text-slate-700">Grade ${d.grade} / Area ${d.area}</span>
+                            <span class="text-indigo-600 text-xs">查看</span>
+                        </div>
+                    `;
+                    hList.appendChild(card);
+                });
+            }, (err) => {
+                console.error("Firestore Error:", err);
+                document.getElementById('statusText').innerText = "DATA ERROR";
+            });
+        };
+
+        window.onload = initUI;
+    </script>
+</body>
+</html>
